@@ -89,6 +89,9 @@ const DonorDashboard = () => {
   const navigate = useNavigate();
 
   const [donorProfile, setDonorProfile] = useState(null);
+  const [invitations, setInvitations] = useState([]);
+  const [loadingInvitations, setLoadingInvitations] = useState(true);
+  const [respondingTo, setRespondingTo] = useState(null);
   const [notifications, setNotifications] = useState([]);
   const [loading, setLoading] = useState(true);
   const [updatingAvailability, setUpdatingAvailability] = useState(false);
@@ -96,18 +99,30 @@ const DonorDashboard = () => {
 
   useEffect(() => {
     const loadDashboard = async () => {
-      try {
-        setLoading(true);
-        setError("");
+      setLoading(true);
+      setLoadingInvitations(true);
+      setError("");
 
-        const [profileResponse, notificationResponse] = await Promise.all([
-          api.getMyDonorProfile(),
-          api.getNotifications(1, 5),
-        ]);
+      const results = await Promise.allSettled([
+        api.getMyDonorProfile(),
+        api.getNotifications(1, 5),
+        api.getMyInvitations(1, 20),
+      ]);
 
-        setDonorProfile(profileResponse.data);
+      const [profileResult, notificationResult, invitationResult] = results;
 
-        const notificationData = notificationResponse.data;
+      // Donor profile
+      if (profileResult.status === "fulfilled") {
+        setDonorProfile(profileResult.value.data);
+      } else {
+        setError(
+          profileResult.reason?.message || "Unable to load your donor profile.",
+        );
+      }
+
+      // Notifications
+      if (notificationResult.status === "fulfilled") {
+        const notificationData = notificationResult.value.data;
 
         setNotifications(
           Array.isArray(notificationData)
@@ -116,11 +131,30 @@ const DonorDashboard = () => {
               ? notificationData.items
               : [],
         );
-      } catch (error) {
-        setError(error?.message || "Unable to load your dashboard.");
-      } finally {
-        setLoading(false);
+      } else {
+        console.error(
+          "Unable to load notifications:",
+          notificationResult.reason,
+        );
       }
+
+      // Invitations
+      if (invitationResult.status === "fulfilled") {
+        const invitationData = invitationResult.value.data;
+
+        setInvitations(
+          Array.isArray(invitationData)
+            ? invitationData
+            : Array.isArray(invitationData?.items)
+              ? invitationData.items
+              : [],
+        );
+      } else {
+        console.error("Unable to load invitations:", invitationResult.reason);
+      }
+
+      setLoading(false);
+      setLoadingInvitations(false);
     };
 
     loadDashboard();
@@ -148,6 +182,47 @@ const DonorDashboard = () => {
       setError(error?.message || "Unable to update your availability.");
     } finally {
       setUpdatingAvailability(false);
+    }
+  };
+
+  const handleInvitationResponse = async (invitationId, response) => {
+    try {
+      setRespondingTo(invitationId);
+      setError("");
+
+      const result = await api.respondToInvitation(invitationId, response);
+
+      const updatedInvitation = result.data;
+
+      setInvitations((prevInvitations) =>
+        prevInvitations.map((invitation) =>
+          invitation.id === invitationId
+            ? { ...invitation, ...updatedInvitation }
+            : invitation,
+        ),
+      );
+    } catch (error) {
+      setError(
+        error?.message || `Unable to ${response.toLowerCase()} invitation.`,
+      );
+
+      // Refresh invitations in case the invitation expired.
+      try {
+        const result = await api.getMyInvitations(1, 20);
+        const data = result.data;
+
+        setInvitations(
+          Array.isArray(data)
+            ? data
+            : Array.isArray(data?.items)
+              ? data.items
+              : [],
+        );
+      } catch (refreshError) {
+        console.error("Unable to refresh invitations:", refreshError);
+      }
+    } finally {
+      setRespondingTo(null);
     }
   };
 
@@ -338,6 +413,125 @@ const DonorDashboard = () => {
             </button>
           </div>
         </div>
+      </section>
+
+      {/* Donations invitations */}
+      <section className="rounded-xl p-6 shadow-lg bg-card">
+        <div className="mb-5 flex items-center justify-between">
+          <div>
+            <h2 className="text-lg font-semibold text-gray-900">
+              Donation Invitations
+            </h2>
+            <p className="mt-1 text-sm text-gray-500">
+              Hospitals may invite you to donate blood.
+            </p>
+          </div>
+
+          <span className="rounded-full bg-blue-50 px-3 py-1 text-sm font-medium text-blue-700">
+            {
+              invitations.filter(
+                (invitation) => invitation.status === "PENDING",
+              ).length
+            }{" "}
+            Pending
+          </span>
+        </div>
+
+        {loadingInvitations ? (
+          <p className="text-sm text-gray-500">Loading invitations...</p>
+        ) : invitations.length === 0 ? (
+          <p className="rounded-lg bg-gray-50 p-5 text-center text-sm text-gray-500">
+            You don't have any donation invitations yet.
+          </p>
+        ) : (
+          <div className="space-y-4">
+            {invitations.map((invitation) => {
+              const isPending = invitation.status === "PENDING";
+              const isResponding = respondingTo === invitation.id;
+
+              return (
+                <div
+                  key={invitation.id}
+                  className="rounded-lg border border-gray-200 p-4"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <h3 className="font-semibold text-gray-900">
+                        {invitation.bloodRequest?.hospitalName || "Hospital"}
+                      </h3>
+
+                      <p className="mt-1 text-sm text-gray-600">
+                        Blood type required:{" "}
+                        <span className="font-medium">
+                          {invitation.bloodRequest?.bloodType ||
+                            "Not specified"}
+                        </span>
+                      </p>
+                    </div>
+
+                    <span
+                      className={`rounded-full px-3 py-1 text-xs font-medium ${
+                        invitation.status === "PENDING"
+                          ? "bg-yellow-50 text-yellow-700"
+                          : invitation.status === "ACCEPTED"
+                            ? "bg-green-50 text-green-700"
+                            : invitation.status === "DECLINED"
+                              ? "bg-red-50 text-red-700"
+                              : invitation.status === "EXPIRED"
+                                ? "bg-gray-100 text-gray-600"
+                                : "bg-gray-100 text-gray-600"
+                      }`}
+                    >
+                      {invitation.status}
+                    </span>
+                  </div>
+
+                  <div className="mt-3 space-y-1 text-sm text-gray-500">
+                    <p>
+                      Invited:{" "}
+                      {invitation.invitedAt
+                        ? new Date(invitation.invitedAt).toLocaleDateString()
+                        : "Not available"}
+                    </p>
+
+                    <p>
+                      Expires:{" "}
+                      {invitation.expiresAt
+                        ? new Date(invitation.expiresAt).toLocaleString()
+                        : "Not specified"}
+                    </p>
+                  </div>
+
+                  {isPending && (
+                    <div className="mt-4 flex flex-wrap gap-3">
+                      <button
+                        type="button"
+                        disabled={isResponding}
+                        onClick={() =>
+                          handleInvitationResponse(invitation.id, "ACCEPTED")
+                        }
+                        className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {isResponding ? "Processing..." : "Accept"}
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={isResponding}
+                        onClick={() =>
+                          handleInvitationResponse(invitation.id, "DECLINED")
+                        }
+                        className="rounded-lg border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {isResponding ? "Processing..." : "Decline"}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </section>
 
       {/* Notifications */}

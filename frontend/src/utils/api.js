@@ -213,6 +213,17 @@ export const api = {
   getAllDonors: (page = 1, limit = 20) =>
     request(`/donors?page=${page}&limit=${limit}`),
 
+  getMyInvitations: (page = 1, limit = 20) =>
+    request(`/donors/me/invitations?page=${page}&limit=${limit}`),
+
+  respondToInvitation: (invitationId, response) =>
+    request(`/donors/me/invitations/${invitationId}/respond`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        response,
+      }),
+    }),
+
   // Hospitals
 
   getMyHospitalProfile: () => request("/hospitals/me"),
