@@ -170,6 +170,47 @@ export class RequestController {
       next(error);
     }
   }
+
+  async createInvitations(
+    req: Request<{ id: string }>,
+    res: Response,
+    next: NextFunction,
+  ) {
+    try {
+      const { donorIds } = req.body;
+
+      const result = await requestService.createInvitations(
+        req.params.id,
+        donorIds,
+      );
+
+      sendCreated({
+        res,
+        message: "Donor invitations created successfully",
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async getInvitations(
+    req: Request<{ id: string }>,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> {
+    try {
+      const result = await requestService.getRequestInvitations(req.params.id);
+
+      sendSuccess({
+        res,
+        message: "Request invitations retrieved successfully",
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
 }
 
 export const requestController = new RequestController();

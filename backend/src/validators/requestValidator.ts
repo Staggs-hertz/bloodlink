@@ -45,7 +45,7 @@ export const createRequestSchema = z.object({
       .number()
       .int("Patient age must be a whole number")
       .min(0, "Patient age cannot be negative")
-      .max(120, "Patient age must exceed 120")
+      .max(120, "Patient age cannot exceed 120")
       .optional(),
     patientGender: z.enum(["MALE", "FEMALE"]),
     patientReferenceNo: z
@@ -70,5 +70,27 @@ export const approveRequestSchema = z.object({
 export const rejectRequestSchema = z.object({
   params: z.object({
     id: z.uuid("Invalid request ID"),
+  }),
+});
+
+export const createInvitationsSchema = z.object({
+  params: z.object({
+    id: z.uuid("Invalid blood request ID"),
+  }),
+  body: z.object({
+    donorIds: z
+      .array(z.uuid("Each donor ID must be a valid UUID"))
+      .min(1, "Select at least one donor")
+      .max(50, "You can invite at most 50 donors at once")
+      .refine(
+        (donorIds) => new Set(donorIds).size === donorIds.length,
+        "Duplicate donor IDs are not allowed",
+      ),
+  }),
+});
+
+export const requestIdSchema = z.object({
+  params: z.object({
+    id: z.string().uuid("Invalid request ID"),
   }),
 });

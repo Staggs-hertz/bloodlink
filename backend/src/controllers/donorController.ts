@@ -26,6 +26,7 @@ export class DonorController {
   async getMe(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const profile = await donorService.getMyProfile(req.user!.userId);
+
       sendSuccess({
         res,
         message: "Donor profile retrieved successfully",
@@ -46,6 +47,7 @@ export class DonorController {
         req.user!.userId,
         req.body.isAvailable,
       );
+
       sendSuccess({
         res,
         message: "Availability updated successfully",
@@ -66,6 +68,7 @@ export class DonorController {
         req.user!.userId,
         req.body.bloodType,
       );
+
       sendSuccess({
         res,
         message: "Blood type updated successfully",
@@ -86,10 +89,67 @@ export class DonorController {
         req.user!.userId,
         req.body,
       );
+
       sendSuccess({
         res,
         message: "Profile updated successfully",
         data: profile,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async getMyInvitations(
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> {
+    try {
+      const page = Math.max(1, Number(req.query.page) || 1);
+      const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 20));
+
+      const result = await donorService.getMyInvitations(
+        req.user!.userId,
+        page,
+        limit,
+      );
+
+      sendPaginated({
+        res,
+        message: "Donor invitations retrieved successfully",
+        data: result.invitations,
+        total: result.total,
+        page: result.page,
+        limit: result.limit,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async respondToInvitation(
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> {
+    try {
+      const invitationId = req.params.invitationId;
+
+      if (typeof invitationId !== "string") {
+        throw new Error("Invalid invitation ID");
+      }
+
+      const invitation = await donorService.respondToInvitation(
+        req.user!.userId,
+        invitationId,
+        req.body.response,
+      );
+
+      sendSuccess({
+        res,
+        message: `Invitation ${req.body.response.toLowerCase()} successfully`,
+        data: invitation,
       });
     } catch (error) {
       next(error);

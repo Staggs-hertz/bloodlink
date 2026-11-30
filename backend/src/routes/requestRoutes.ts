@@ -8,6 +8,8 @@ import {
   createRequestSchema,
   approveRequestSchema,
   rejectRequestSchema,
+  createInvitationsSchema,
+  requestIdSchema,
 } from "../validators/requestValidator";
 
 const router = Router();
@@ -41,6 +43,20 @@ router.patch(
   authorize("ADMIN", "SUPER_ADMIN"),
   validate(approveRequestSchema),
   requestController.approve,
+);
+
+router.post(
+  "/:id/invitations",
+  authorize("ADMIN", "SUPER_ADMIN"),
+  validate(createInvitationsSchema),
+  requestController.createInvitations,
+);
+
+router.get(
+  "/:id/invitations",
+  authorize("ADMIN", "SUPER_ADMIN"),
+  validate(requestIdSchema),
+  requestController.getInvitations,
 );
 
 router.patch(

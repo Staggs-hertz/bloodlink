@@ -45,3 +45,14 @@ export const updateDonorProfileSchema = z.object({
     smsOptIn: z.boolean().optional(),
   }),
 });
+
+export const respondToInvitationSchema = z.object({
+  params: z.object({
+    invitationId: z.uuid("Invalid invitation ID"),
+  }),
+  body: z.object({
+    response: z.enum(["ACCEPTED", "DECLINED"], {
+      error: "Response must be ACCEPTED or DECLINED",
+    }),
+  }),
+});

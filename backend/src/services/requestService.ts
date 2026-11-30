@@ -40,7 +40,7 @@ export class RequestService {
       urgency: "NORMAL" | "URGENT" | "CRITICAL";
       unitsNeeded: number;
       patientName: string;
-      patientAge: number;
+      patientAge?: number;
       patientGender: "MALE" | "FEMALE";
       patientReferenceNo: string;
       ward: string;
@@ -366,11 +366,7 @@ export class RequestService {
 
     /*
      * Perform the approval, donor assignment, donor availability update,
-     * and inventory deduction as one transaction.
-     *
-     * The inventory update uses a condition on unitsAvailable so that
-     * two simultaneous approvals cannot both consume units that do not
-     * actually exist.
+     * and cancellation of other active invitations as one transaction.
      */
     const result = await prisma.$transaction(async (tx) => {
       // Re-check the request inside the transaction to protect against
@@ -390,6 +386,22 @@ export class RequestService {
 
       if (!["PENDING", "MATCHED"].includes(currentRequest.status)) {
         throw new BadRequestError("Request has already been processed");
+      }
+
+      // Confirm that the selected donor accepted an invitation
+      // for this specific blood request.
+      const acceptedInvitation = await tx.donorInvitation.findFirst({
+        where: {
+          bloodRequestId: requestId,
+          donorId,
+          status: "ACCEPTED",
+        },
+      });
+
+      if (!acceptedInvitation) {
+        throw new BadRequestError(
+          "The selected donor must accept an invitation before approval",
+        );
       }
 
       /*
@@ -443,29 +455,6 @@ export class RequestService {
         throw new BadRequestError("Donor blood type is not compatible");
       }
 
-      /*
-       * Only decrement inventory when enough units are available.
-       * This avoids the race condition where two requests both read
-       * the same available inventory before either one decrements it.
-       */
-      const inventoryUpdate = await tx.bloodInventory.updateMany({
-        where: {
-          bloodType: currentRequest.bloodType,
-          unitsAvailable: {
-            gte: currentRequest.unitsNeeded,
-          },
-        },
-        data: {
-          unitsAvailable: {
-            decrement: currentRequest.unitsNeeded,
-          },
-        },
-      });
-
-      if (inventoryUpdate.count === 0) {
-        throw new BadRequestError("Insufficient blood units in inventory");
-      }
-
       const updatedRequest = await tx.bloodRequest.update({
         where: { id: requestId },
         data: {
@@ -483,6 +472,20 @@ export class RequestService {
         where: { userId: donorId },
         data: {
           isAvailable: false,
+        },
+      });
+
+      // Close all other active invitations for this request.
+      await tx.donorInvitation.updateMany({
+        where: {
+          bloodRequestId: requestId,
+          donorId: { not: donorId },
+          status: {
+            in: ["PENDING", "ACCEPTED"],
+          },
+        },
+        data: {
+          status: "CANCELLED",
         },
       });
 
@@ -520,60 +523,275 @@ export class RequestService {
   }
 
   async rejectRequest(requestId: string) {
-    const result = await prisma.bloodRequest.updateMany({
-      where: {
-        id: requestId,
-        status: {
-          in: ["PENDING", "MATCHED"],
+    const rejectedRequest = await prisma.$transaction(async (tx) => {
+      const result = await tx.bloodRequest.updateMany({
+        where: {
+          id: requestId,
+          status: {
+            in: ["PENDING", "MATCHED"],
+          },
         },
-      },
-      data: {
-        status: "REJECTED",
-      },
-    });
-
-    if (result.count === 0) {
-      const request = await prisma.bloodRequest.findUnique({
-        where: { id: requestId },
-        select: { id: true },
+        data: {
+          status: "REJECTED",
+        },
       });
 
-      if (!request) {
-        throw new NotFoundError("Blood request not found");
+      if (result.count === 0) {
+        const request = await tx.bloodRequest.findUnique({
+          where: { id: requestId },
+          select: { id: true },
+        });
+
+        if (!request) {
+          throw new NotFoundError("Blood request not found");
+        }
+
+        throw new BadRequestError(
+          "Only pending or matched requests can be rejected",
+        );
       }
 
-      throw new BadRequestError(
-        "Only pending or matched requests can be rejected",
-      );
-    }
+      // Cancel outstanding donor invitations.
+      await tx.donorInvitation.updateMany({
+        where: {
+          bloodRequestId: requestId,
+          status: {
+            in: ["PENDING", "ACCEPTED"],
+          },
+        },
+        data: {
+          status: "CANCELLED",
+        },
+      });
 
-    const rejectedRequest = await prisma.bloodRequest.findUnique({
-      where: { id: requestId },
-      include: {
-        hospital: {
-          select: {
-            id: true,
-            firstName: true,
-            lastName: true,
-            email: true,
+      return tx.bloodRequest.findUnique({
+        where: { id: requestId },
+        include: {
+          hospital: {
+            select: {
+              id: true,
+              firstName: true,
+              lastName: true,
+              email: true,
+            },
+          },
+          matchedDonor: {
+            select: {
+              id: true,
+              firstName: true,
+              lastName: true,
+              email: true,
+            },
           },
         },
-        matchedDonor: {
-          select: {
-            id: true,
-            firstName: true,
-            lastName: true,
-            email: true,
-          },
-        },
-      },
+      });
     });
 
     if (!rejectedRequest) {
       throw new NotFoundError("Blood request not found");
     }
 
+    // Notify the hospital that its request was rejected.
+    const bloodTypeLabel = rejectedRequest.bloodType.replace("_", " ");
+
+    notificationService
+      .create(
+        rejectedRequest.hospital.id,
+        `Your blood request for ${bloodTypeLabel} (${rejectedRequest.unitsNeeded} units) has been rejected.`,
+      )
+      .catch(() => {});
+
     return rejectedRequest;
+  }
+
+  async createInvitations(requestId: string, donorIds: string[]) {
+    const request = await prisma.bloodRequest.findUnique({
+      where: { id: requestId },
+      select: {
+        id: true,
+        bloodType: true,
+        status: true,
+      },
+    });
+
+    if (!request) {
+      throw new NotFoundError("Blood request not found");
+    }
+
+    if (request.status !== "PENDING") {
+      throw new BadRequestError(
+        "Donors can only be invited to pending blood requests",
+      );
+    }
+
+    const compatibleDonorBloodTypes = Object.entries(COMPATIBILITY)
+      .filter(([, recipientTypes]) =>
+        recipientTypes.includes(request.bloodType),
+      )
+      .map(([donorBloodType]) => donorBloodType as BloodType);
+
+    // Identify donors who have already been invited.
+    const existingInvitations = await prisma.donorInvitation.findMany({
+      where: {
+        bloodRequestId: requestId,
+        donorId: { in: donorIds },
+      },
+      select: {
+        donorId: true,
+      },
+    });
+
+    const alreadyInvited = new Set(
+      existingInvitations.map((invitation) => invitation.donorId),
+    );
+
+    // Only donors without existing invitations should receive new invitations.
+    const newDonorIds = donorIds.filter(
+      (donorId) => !alreadyInvited.has(donorId),
+    );
+
+    if (newDonorIds.length === 0) {
+      throw new BadRequestError(
+        "All selected donors have already been invited to this request",
+      );
+    }
+
+    // Validate the donors receiving new invitations.
+    const donors = await prisma.donorProfile.findMany({
+      where: {
+        userId: { in: newDonorIds },
+        isAvailable: true,
+        bloodType: { in: compatibleDonorBloodTypes },
+        user: {
+          role: "DONOR",
+          isActive: true,
+        },
+      },
+      select: {
+        userId: true,
+      },
+    });
+
+    const eligibleDonorIds = new Set(donors.map((donor) => donor.userId));
+
+    const invalidDonorIds = newDonorIds.filter(
+      (donorId) => !eligibleDonorIds.has(donorId),
+    );
+
+    if (invalidDonorIds.length > 0) {
+      throw new BadRequestError(
+        "One or more selected donors are inactive, unavailable, missing a donor profile, or blood-type incompatible",
+      );
+    }
+
+    // Invitations expire after 48 hours.
+    const expiresAt = new Date();
+    expiresAt.setHours(expiresAt.getHours() + 48);
+
+    const invitations = await prisma.$transaction(async (tx) => {
+      // Re-check the request status inside the transaction.
+      const currentRequest = await tx.bloodRequest.findUnique({
+        where: { id: requestId },
+        select: { status: true },
+      });
+
+      if (!currentRequest) {
+        throw new NotFoundError("Blood request not found");
+      }
+
+      if (currentRequest.status !== "PENDING") {
+        throw new BadRequestError(
+          "Donors can only be invited to pending blood requests",
+        );
+      }
+
+      // Create invitations for all eligible donors.
+      const createdInvitations = [];
+
+      for (const donorId of newDonorIds) {
+        const invitation = await tx.donorInvitation.create({
+          data: {
+            bloodRequestId: requestId,
+            donorId,
+            status: "PENDING",
+            expiresAt,
+          },
+        });
+
+        createdInvitations.push(invitation);
+      }
+
+      // Notify every invited donor.
+      await tx.notification.createMany({
+        data: newDonorIds.map((donorId) => ({
+          userId: donorId,
+          message: `You have been invited to donate ${request.bloodType.replace(
+            "_",
+            " ",
+          )} blood. Please review the invitation and accept or decline it.`,
+          status: "SENT" as const,
+        })),
+      });
+
+      return createdInvitations;
+    });
+
+    return {
+      requestId,
+      invitations,
+      invitedCount: invitations.length,
+      skippedCount: alreadyInvited.size,
+    };
+  }
+
+  async getRequestInvitations(requestId: string) {
+    const request = await prisma.bloodRequest.findUnique({
+      where: { id: requestId },
+      select: {
+        id: true,
+        bloodType: true,
+        status: true,
+        hospitalName: true,
+      },
+    });
+
+    if (!request) {
+      throw new NotFoundError("Blood request not found");
+    }
+
+    const invitations = await prisma.donorInvitation.findMany({
+      where: {
+        bloodRequestId: requestId,
+      },
+      include: {
+        donor: {
+          select: {
+            id: true,
+            firstName: true,
+            lastName: true,
+            email: true,
+            donorProfile: {
+              select: {
+                bloodType: true,
+                phone: true,
+                city: true,
+                state: true,
+                isAvailable: true,
+              },
+            },
+          },
+        },
+      },
+      orderBy: {
+        invitedAt: "desc",
+      },
+    });
+
+    return {
+      request,
+      invitations,
+      total: invitations.length,
+    };
   }
 }
 

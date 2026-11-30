@@ -8,6 +8,7 @@ import {
   updateAvailabilitySchema,
   updateBloodTypeSchema,
   updateDonorProfileSchema,
+  respondToInvitationSchema,
 } from "../validators/donorValidator";
 
 const router = Router();
@@ -16,6 +17,20 @@ router.use(authenticate, requireVerified);
 
 router.get("/", authorize("ADMIN", "SUPER_ADMIN"), donorController.getAll);
 router.get("/me", authorize("DONOR"), donorController.getMe);
+
+router.get(
+  "/me/invitations",
+  authorize("DONOR"),
+  donorController.getMyInvitations,
+);
+
+router.patch(
+  "/me/invitations/:invitationId/respond",
+  authorize("DONOR"),
+  validate(respondToInvitationSchema),
+  donorController.respondToInvitation,
+);
+
 router.patch(
   "/me/availability",
   authorize("DONOR"),
