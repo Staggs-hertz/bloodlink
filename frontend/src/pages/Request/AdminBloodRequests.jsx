@@ -119,6 +119,12 @@ const AdminBloodRequests = () => {
   const [actionError, setActionError] = useState("");
   const [actionSuccess, setActionSuccess] = useState("");
 
+  const [invitations, setInvitations] = useState([]);
+  const [loadingInvitations, setLoadingInvitations] = useState(false);
+  const [invitationError, setInvitationError] = useState("");
+  const [selectedDonorIds, setSelectedDonorIds] = useState([]);
+  const [inviting, setInviting] = useState(false);
+
   const [error, setError] = useState("");
 
   const [reloadKey, setReloadKey] = useState(0);
@@ -203,11 +209,33 @@ const AdminBloodRequests = () => {
       }
 
       return (
-        compatibility[donorBloodType]?.includes(selectedRequest.bloodType) ??
+        compatibility[selectedRequest.bloodType]?.includes(donorBloodType) ??
         false
       );
     });
   }, [donors, selectedRequest]);
+
+  const handleSendInvitations = async () => {
+    if (!selectedRequest || selectedDonorIds.length === 0) return;
+
+    setInviting(true);
+    setActionError("");
+    setActionSuccess("");
+
+    try {
+      await api.createInvitations(selectedRequest.id, selectedDonorIds);
+
+      const response = await api.getRequestInvitations(selectedRequest.id);
+
+      setInvitations(response.data?.invitations || []);
+      setSelectedDonorIds([]);
+      setActionSuccess("Donor invitations sent successfully.");
+    } catch (error) {
+      setActionError(error?.message || "Unable to send donor invitations.");
+    } finally {
+      setInviting(false);
+    }
+  };
 
   const filteredRequests = useMemo(() => {
     const search = searchTerm.trim().toLowerCase();
@@ -263,19 +291,39 @@ const AdminBloodRequests = () => {
   };
 
   const closeModal = () => {
-    if (actionLoading) return;
+    if (actionLoading || inviting) return;
 
     setSelectedRequest(null);
     setSelectedDonorId("");
+    setSelectedDonorIds([]);
+    setInvitations([]);
+    setInvitationError("");
     setActionError("");
     setActionSuccess("");
   };
 
-  const openRequest = (request) => {
+  const openRequest = async (request) => {
     setSelectedRequest(request);
     setSelectedDonorId("");
+    setSelectedDonorIds([]);
+    setInvitations([]);
+    setInvitationError("");
     setActionError("");
     setActionSuccess("");
+
+    setLoadingInvitations(true);
+
+    try {
+      const response = await api.getRequestInvitations(request.id);
+
+      setInvitations(response.data?.invitations || []);
+    } catch (error) {
+      setInvitationError(
+        error?.message || "Unable to load request invitations.",
+      );
+    } finally {
+      setLoadingInvitations(false);
+    }
   };
 
   const handleApprove = async () => {
@@ -932,24 +980,23 @@ const AdminBloodRequests = () => {
 
               {/* Request actions */}
               {["PENDING", "MATCHED"].includes(selectedRequest.status) && (
-                <div className="rounded-xl border border-slate-200 bg-white p-4">
-                  <h3 className="text-sm font-semibold text-slate-800">
-                    Administrative Actions
-                  </h3>
+                <div className="space-y-6 rounded-xl border border-slate-200 bg-white p-4">
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-800">
+                      Donor Invitations
+                    </h3>
 
-                  <p className="mt-1 text-xs leading-5 text-slate-500">
-                    Select a compatible available donor before approving this
-                    request. Approval will assign the donor and deduct the
-                    requested units from inventory.
-                  </p>
+                    <p className="mt-1 text-xs leading-5 text-slate-500">
+                      Select compatible donors to invite. You can only approve
+                      this request after a donor accepts an invitation.
+                    </p>
+                  </div>
 
-                  <div className="mt-4">
-                    <label
-                      htmlFor="donor-selection"
-                      className="mb-1.5 block text-sm font-medium text-slate-700"
-                    >
-                      Select Donor
-                    </label>
+                  {/* Select compatible donors */}
+                  <div>
+                    <h4 className="mb-3 text-sm font-semibold text-slate-700">
+                      Available Compatible Donors
+                    </h4>
 
                     {compatibleDonors.length === 0 ? (
                       <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-3 text-sm text-amber-700">
@@ -957,21 +1004,12 @@ const AdminBloodRequests = () => {
                         {getBloodTypeLabel(selectedRequest.bloodType)}.
                       </div>
                     ) : (
-                      <select
-                        id="donor-selection"
-                        value={selectedDonorId}
-                        onChange={(event) =>
-                          setSelectedDonorId(event.target.value)
-                        }
-                        disabled={actionLoading}
-                        className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm outline-none transition focus:border-red-500 focus:ring-2 focus:ring-red-100 disabled:cursor-not-allowed disabled:bg-slate-100"
-                      >
-                        <option value="">Select a compatible donor</option>
-
+                      <div className="max-h-60 space-y-2 overflow-y-auto">
                         {compatibleDonors.map((donor) => {
                           const donorUser = donor.user || donor;
                           const donorProfile =
                             donor.user?.donorProfile || donor;
+                          const donorId = donorUser.id || donor.id;
 
                           const donorName =
                             `${donorUser.firstName || ""} ${
@@ -981,28 +1019,173 @@ const AdminBloodRequests = () => {
                           const donorBloodType =
                             donorProfile.bloodType || donor.bloodType;
 
+                          const alreadyInvited = invitations.some(
+                            (invitation) => invitation.donorId === donorId,
+                          );
+
                           return (
-                            <option
-                              key={donorUser.id || donor.id}
-                              value={donorUser.id || donor.id}
+                            <label
+                              key={donorId}
+                              className={`flex items-center gap-3 rounded-xl border p-3 ${
+                                alreadyInvited
+                                  ? "cursor-not-allowed bg-slate-50 opacity-60"
+                                  : "cursor-pointer hover:bg-slate-50"
+                              }`}
                             >
-                              {donorName} — {getBloodTypeLabel(donorBloodType)}
-                            </option>
+                              <input
+                                type="checkbox"
+                                checked={selectedDonorIds.includes(donorId)}
+                                disabled={alreadyInvited || inviting}
+                                onChange={(event) => {
+                                  setSelectedDonorIds((current) =>
+                                    event.target.checked
+                                      ? [...current, donorId]
+                                      : current.filter((id) => id !== donorId),
+                                  );
+                                }}
+                                className="h-4 w-4 accent-red-600"
+                              />
+
+                              <div className="min-w-0 flex-1">
+                                <p className="text-sm font-medium text-slate-800">
+                                  {donorName}
+                                </p>
+
+                                <p className="text-xs text-slate-500">
+                                  {getBloodTypeLabel(donorBloodType)}
+                                </p>
+                              </div>
+
+                              {alreadyInvited && (
+                                <span className="text-xs font-medium text-slate-500">
+                                  Already invited
+                                </span>
+                              )}
+                            </label>
                           );
                         })}
-                      </select>
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={handleSendInvitations}
+                      disabled={inviting || selectedDonorIds.length === 0}
+                      className="mt-4 w-full rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {inviting
+                        ? "Sending Invitations..."
+                        : `Send Invitations (${selectedDonorIds.length})`}
+                    </button>
+                  </div>
+
+                  {/* Invitation responses */}
+                  <div className="border-t border-slate-200 pt-5">
+                    <h4 className="mb-3 text-sm font-semibold text-slate-700">
+                      Invitation Responses
+                    </h4>
+
+                    {loadingInvitations ? (
+                      <p className="text-sm text-slate-500">
+                        Loading invitations...
+                      </p>
+                    ) : invitationError ? (
+                      <p className="text-sm text-red-600">{invitationError}</p>
+                    ) : invitations.length === 0 ? (
+                      <p className="rounded-xl bg-slate-50 p-3 text-sm text-slate-500">
+                        No invitations have been sent for this request yet.
+                      </p>
+                    ) : (
+                      <div className="space-y-2">
+                        {invitations.map((invitation) => (
+                          <div
+                            key={invitation.id}
+                            className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 p-3"
+                          >
+                            <div className="min-w-0">
+                              <p className="text-sm font-medium text-slate-800">
+                                {invitation.donor?.firstName}{" "}
+                                {invitation.donor?.lastName}
+                              </p>
+
+                              <p className="text-xs text-slate-500">
+                                {getBloodTypeLabel(
+                                  invitation.donor?.donorProfile?.bloodType,
+                                )}
+                              </p>
+                            </div>
+
+                            <span className="shrink-0 rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-700">
+                              {formatStatus(invitation.status)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
                     )}
                   </div>
 
-                  <div className="mt-4 flex flex-col gap-3 sm:flex-row">
+                  {/* Select accepted donor and approve */}
+                  <div className="border-t border-slate-200 pt-5">
+                    <h4 className="text-sm font-semibold text-slate-700">
+                      Approve Blood Request
+                    </h4>
+
+                    <p className="mt-1 text-xs text-slate-500">
+                      Only donors who have accepted an invitation can be
+                      selected.
+                    </p>
+
+                    <label
+                      htmlFor="donor-selection"
+                      className="mb-1.5 mt-4 block text-sm font-medium text-slate-700"
+                    >
+                      Select Accepted Donor
+                    </label>
+
+                    <select
+                      id="donor-selection"
+                      value={selectedDonorId}
+                      onChange={(event) =>
+                        setSelectedDonorId(event.target.value)
+                      }
+                      disabled={actionLoading}
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm outline-none transition focus:border-red-500 focus:ring-2 focus:ring-red-100 disabled:bg-slate-100"
+                    >
+                      <option value="">Select an accepted donor</option>
+
+                      {invitations
+                        .filter(
+                          (invitation) => invitation.status === "ACCEPTED",
+                        )
+                        .map((invitation) => (
+                          <option
+                            key={invitation.id}
+                            value={invitation.donorId}
+                          >
+                            {invitation.donor?.firstName}{" "}
+                            {invitation.donor?.lastName} —{" "}
+                            {getBloodTypeLabel(
+                              invitation.donor?.donorProfile?.bloodType,
+                            )}
+                          </option>
+                        ))}
+                    </select>
+
+                    {invitations.every(
+                      (invitation) => invitation.status !== "ACCEPTED",
+                    ) && (
+                      <p className="mt-2 text-xs text-amber-600">
+                        No donor has accepted an invitation yet.
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Administrative buttons */}
+                  <div className="flex flex-col gap-3 border-t border-slate-200 pt-5 sm:flex-row">
                     <button
                       type="button"
                       onClick={handleApprove}
-                      disabled={
-                        actionLoading ||
-                        compatibleDonors.length === 0 ||
-                        !selectedDonorId
-                      }
+                      disabled={actionLoading || !selectedDonorId}
                       className="flex-1 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       {actionLoading ? "Processing..." : "Approve Request"}
