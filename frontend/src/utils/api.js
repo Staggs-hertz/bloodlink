@@ -326,4 +326,13 @@ export const api = {
     request(`/auth/verify-email?token=${encodeURIComponent(token)}`, {
       method: "POST",
     }),
+  getRequestInvitations: (requestId) =>
+    request(`/requests/${requestId}/invitations`),
+
+  // Invitations
+  createInvitations: (requestId, donorIds) =>
+    request(`/requests/${requestId}/invitations`, {
+      method: "POST",
+      body: JSON.stringify({ donorIds }),
+    }),
 };
